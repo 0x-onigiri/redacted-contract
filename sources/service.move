@@ -1,17 +1,15 @@
 module redacted::service;
 
-// === Imports ===
+use sui::balance::{Self, Balance};
+use sui::coin::{Self, Coin};
+use sui::sui::SUI;
 
-use sui::{
-    balance::{Self, Balance},
-    coin::{Self, Coin},
-    sui::SUI,
-};
+// === Imports ===
 
 // === Structs ===
 
 public struct AdminCap has key, store {
-    id: UID
+    id: UID,
 }
 
 public struct Service has key {
@@ -22,9 +20,12 @@ public struct Service has key {
 // === Init Function ===
 
 fun init(ctx: &mut TxContext) {
-    transfer::public_transfer(AdminCap {
-        id: object::new(ctx),
-    }, ctx.sender());
+    transfer::public_transfer(
+        AdminCap {
+            id: object::new(ctx),
+        },
+        ctx.sender(),
+    );
     transfer::share_object(Service {
         id: object::new(ctx),
         balance: balance::zero(),

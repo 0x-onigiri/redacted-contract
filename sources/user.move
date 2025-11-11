@@ -1,12 +1,10 @@
 module redacted::user;
 
-// === Imports ===
+use redacted::service::Service;
+use std::string::String;
+use sui::derived_object;
 
-use std::string::{String};
-use sui::{
-    derived_object,
-};
-use redacted::service::{Service};
+// === Imports ===
 
 // === Structs ===
 

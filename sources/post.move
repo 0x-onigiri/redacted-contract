@@ -1,19 +1,14 @@
 module redacted::post;
 
-// === Imports ===
-
+use redacted::receipt::{Self, Receipt};
+use redacted::service::Service;
+use redacted::user::User;
 use std::string::String;
-use sui::{
-    balance::{Self, Balance},
-    coin::{Self, Coin},
-    derived_object,
-    event,
-    sui::SUI,
-};
-use redacted::{
-    service::{Service},
-    user::{User},
-};
+use sui::balance::{Self, Balance};
+use sui::coin::{Self, Coin};
+use sui::derived_object;
+use sui::event;
+use sui::sui::SUI;
 
 // === Errors ===
 
@@ -32,35 +27,31 @@ const PERCENT_BASE: u64 = 100;
 
 public struct Post has key {
     id: UID,
-    owner: address,
     user_id: ID,
     fee: u64,
-    supply_cap: Option<u64>,
+    supply_cap: PostSupplyCap,
     sold: u64,
     public_content: String,
     encrypted_content: vector<u8>,
     balance: Balance<SUI>,
 }
 
-public struct Receipt has key {
-    id: UID,
-    post_id: ID,
+public enum PostSupplyCap has copy, drop, store {
+    Capped(u64),
+    Uncapped,
 }
-
 // === Events ===
 
 public struct PostCreatedEvent has copy, drop, store {
     post_id: ID,
     user_id: ID,
-    owner: address,
     fee: u64,
     public_content: String,
-    supply_cap: Option<u64>,
+    supply_cap: PostSupplyCap,
 }
 
 public struct PostSaleEvent has copy, drop, store {
     post_id: ID,
-    owner: address,
     purchaser: address,
     total_paid: u64,
     service_fee: u64,
@@ -73,20 +64,14 @@ public struct PostSaleEvent has copy, drop, store {
 public fun create(
     user: &mut User,
     fee: u64,
-    supply_cap: Option<u64>,
+    supply_cap: PostSupplyCap,
     public_content: String,
     encrypted_content: vector<u8>,
-    ctx: &mut TxContext,
 ): Post {
-    if (supply_cap.is_some()) {
-        let cap = supply_cap.borrow();
-        assert!(*cap > 0, EInvalidSupply);
-    };
-
     let counter = user.post_counter();
+
     let post = Post {
         id: derived_object::claim(user.uid_mut(), counter),
-        owner: ctx.sender(),
         user_id: object::id(user),
         fee,
         supply_cap,
@@ -101,10 +86,9 @@ public fun create(
     event::emit(PostCreatedEvent {
         post_id: object::id(&post),
         user_id: post.user_id,
-        owner: post.owner,
         fee: post.fee,
         public_content,
-        supply_cap: post.supply_cap,
+        supply_cap,
     });
 
     post
@@ -117,22 +101,22 @@ public fun purchase(
     ctx: &mut TxContext,
 ): Receipt {
     assert!(&fee.value() == self.fee, EInvalidFee);
-    
-    if (self.supply_cap.is_some()) {
-        let cap = self.supply_cap.borrow();
-        assert!(self.sold < *cap, ESoldOut);
+
+    match (self.supply_cap) {
+        // If the post's supply is capped, check if it's sold out.
+        PostSupplyCap::Capped(cap) => assert!(self.sold < cap, ESoldOut),
+        // Skip check if the post's supply is uncapped.
+        PostSupplyCap::Uncapped => (),
     };
     self.sold = self.sold + 1;
 
-    let service_fee_amount = calc_fee(self.fee);
+    let service_fee_amount = self.fee * FEE_PERCENT / PERCENT_BASE;
     if (service_fee_amount > 0) {
-        let service_fee = fee.split(service_fee_amount, ctx);
-        service.balance_mut().join(service_fee.into_balance());
+        service.balance_mut().join(fee.balance_mut().split(service_fee_amount));
     };
 
     event::emit(PostSaleEvent {
         post_id: object::id(self),
-        owner: self.owner,
         purchaser: ctx.sender(),
         total_paid: self.fee,
         service_fee: service_fee_amount,
@@ -142,54 +126,33 @@ public fun purchase(
 
     self.balance.join(fee.into_balance());
 
-    Receipt {
-        id: object::new(ctx),
-        post_id: object::id(self),
-    }
+    receipt::new(self.id(), ctx)
 }
 
 public fun share(self: Post) {
     transfer::share_object(self);
 }
 
-public fun transfer_receipt(receipt: Receipt, to: address) {
-    transfer::transfer(receipt, to);
-}
-
 public fun withdraw(self: &mut Post, ctx: &mut TxContext): Coin<SUI> {
-    assert!(self.owner == ctx.sender(), ENotPostOwner);
-    coin::from_balance(self.balance.withdraw_all(), ctx)
+    self.balance.withdraw_all().into_coin(ctx)
 }
 
-//////////////////////////////////////////////////////////
-/// Access control
-
-fun check_policy(id: vector<u8>, self: &Post, receipt: &Receipt): bool {
-    if (object::id(self) != receipt.post_id) {
-        return false
-    };
-
-    let namespace = self.id.to_bytes();
-    let mut i = 0;
-    if (namespace.length() > id.length()) {
-        return false
-    };
-    while (i < namespace.length()) {
-        if (namespace[i] != id[i]) {
-            return false
-        };
-        i = i + 1;
-    };
-
-    true
+public fun new_capped_supply_cap(cap: u64): PostSupplyCap {
+    PostSupplyCap::Capped(cap)
 }
 
-entry fun seal_approve(id: vector<u8>, self: &Post, receipt: &Receipt) {
-    assert!(check_policy(id, self, receipt), ENoAccess);
+public fun new_uncapped_supply_cap(): PostSupplyCap {
+    PostSupplyCap::Uncapped
 }
 
-// === Private Functions ===
+//=== Public View Functions ===
 
-fun calc_fee(total_value: u64): u64 {
-    (total_value * FEE_PERCENT) / PERCENT_BASE
+public fun id(self: &Post): ID {
+    self.id.to_inner()
+}
+
+//=== Assert Functions ===
+
+public(package) fun authorize_receipt(self: &Post, receipt: &Receipt) {
+    assert!(self.id() == receipt.post_id(), 0);
 }
